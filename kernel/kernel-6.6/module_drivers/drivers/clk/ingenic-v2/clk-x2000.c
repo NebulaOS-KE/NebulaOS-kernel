@@ -320,6 +320,13 @@ unsigned int x2000_nr_clk_reg_sleep = ARRAY_SIZE(x2000_clk_reg_sleep);
  * clock rate, the delay-loop calibration and the second hardware thread
  * start from the new value.
  *
+ * 864 MHz, not Datel's 912: measured on a Nebula Pad (ke-dev, warm, both
+ * threads, 10 min each, NebulaOS-firmware tools/hwcap/fptest.c), wrong
+ * results 1200 MHz 1 in 272 rounds, 1008 MHz 1 in 2,986, 960 MHz 1 in
+ * 48,262, 912 MHz 0 in 450,358 - about 4x fewer per 24 MHz step, so 912 is
+ * likely ~1 in 750,000, not zero. 864 is four steps below where this pad
+ * starts failing (~16x fewer again), for pads with less margin than ke-dev.
+ *
  * nebulaos_cpu_mhz=N on the kernel command line overrides the default:
  * 768..1200 in steps of 24, 0 = keep the boot loader's clock.
  *
@@ -333,7 +340,7 @@ unsigned int x2000_nr_clk_reg_sleep = ARRAY_SIZE(x2000_clk_reg_sleep);
  * users; the APLL is never switched off while the CPU runs from it; a PLL
  * that does not lock gets its old setting back.
  */
-#define NEBULAOS_CPU_MHZ_DEFAULT	912
+#define NEBULAOS_CPU_MHZ_DEFAULT	864
 
 static unsigned int nebulaos_cpu_mhz __initdata = NEBULAOS_CPU_MHZ_DEFAULT;
 
