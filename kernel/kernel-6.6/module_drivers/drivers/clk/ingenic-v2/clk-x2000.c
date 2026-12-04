@@ -307,6 +307,180 @@ struct ingenic_clk_reg_sleep x2000_clk_reg_sleep[] = {
 
 unsigned int x2000_nr_clk_reg_sleep = ARRAY_SIZE(x2000_clk_reg_sleep);
 
+/*
+ * NebulaOS #41 (2026-12-04): run the CPU below the stock 1200 MHz.
+ *
+ * Every #41 freeze recording (watchdog reset; both hardware threads stop
+ * without a kernel message) shows both hardware threads busy at the stop,
+ * and Datel OS (open firmware for the Creality K1: the same X2000, the same
+ * boot loader clock setup) measured wrong double-precision results at
+ * 1200 MHz - mostly with both threads computing - and none at 912 MHz in
+ * 1.7 million rounds. The boot loader runs CPU 1200 / L2 600 MHz from the
+ * APLL; this reprograms the APLL before the clocks are registered, so every
+ * clock rate, the delay-loop calibration and the second hardware thread
+ * start from the new value.
+ *
+ * nebulaos_cpu_mhz=N on the kernel command line overrides the default:
+ * 768..1200 in steps of 24, 0 = keep the boot loader's clock.
+ *
+ * Sequence: X2000 programming manual 19.1.2.1/.2/.34 (CE_CPU, glitch-free
+ * muxes, CPCSR CDIV_BUSY/CPU_MUX, PLLEN low before a change, PLL_ON), in the
+ * order Datel OS proved on the K1 (k1-linux drivers/clk/ingenic/x2000-cgu.c)
+ * and NebulaOS-firmware tools/hwcap/cpuclk.c tests at run time: CPU /2 and
+ * L2 /4 under CE_CPU, CPU+L2 mux to MPLL (750/375 MHz), APLL off, new
+ * feedback divider, on, wait PLL_ON, mux back to SCLK_A, CPU /1 and L2 /2
+ * under CE_CPU. Nothing is written unless CPU and L2 are the APLL's only
+ * users; the APLL is never switched off while the CPU runs from it; a PLL
+ * that does not lock gets its old setting back.
+ */
+#define NEBULAOS_CPU_MHZ_DEFAULT	912
+
+static unsigned int nebulaos_cpu_mhz __initdata = NEBULAOS_CPU_MHZ_DEFAULT;
+
+static int __init nebulaos_cpu_mhz_param(char *s)
+{
+	unsigned int v;
+
+	if (!s || kstrtouint(s, 0, &v))
+		return -EINVAL;
+	nebulaos_cpu_mhz = v;
+	return 0;
+}
+early_param("nebulaos_cpu_mhz", nebulaos_cpu_mhz_param);
+
+#define NCC_CE_CPU	(1u << 22)
+#define NCC_CDIV_BUSY	(1u << 0)
+#define NCC_DIV_BUSY	(7u << 0)
+#define NCC_CPU_MUX	(1u << 30)
+#define NCC_PLL_ON	(1u << 3)
+#define NCC_PLL_LOCK	(1u << 2)
+#define NCC_PLL_EN	(1u << 0)
+/* CPAPCR without the feedback divider: reference divider 0, output divider
+ * /2, filter range 18-30 MHz, enabled (0x0310086d at 1200 MHz) */
+#define NCC_APLL_FIXED	0x00000861u
+#define NCC_APLL_MASK	(~((0x1ffu << 20) | NCC_PLL_ON | NCC_PLL_LOCK))
+
+/* clock muxes that can pick SCLK_A (= the APLL) with the value 0 */
+static const u16 ncc_periph[] __initconst = {
+	CPM_LPCDR, CPM_MSC0CDR, CPM_MSC1CDR, CPM_MSC2CDR, CPM_SFCCDR, CPM_SSICDR,
+	CPM_CIMCDR, CPM_PWMCDR, CPM_ISPCDR, CPM_RSACDR, CPM_MACCDR, CPM_MACTXCDR,
+	CPM_MACTXCDR1, CPM_MACPTP,
+};
+/* one-bit muxes (bit 30): 0 SCLK_A, 1 EPLL */
+static const u16 ncc_i2s[] __initconst = {
+	CPM_I2S0CDR, CPM_I2S1CDR, CPM_I2S2CDR, CPM_I2S3CDR,
+};
+
+static unsigned int __init ncc_pll_mhz(u32 v)
+{
+	static const u8 odiv[8] = { 0, 2, 4, 8, 16, 32, 64, 0 };
+	unsigned int fd = (v >> 20) & 0x1ff, rd = (v >> 14) & 0x3f, od = (v >> 11) & 7;
+
+	if (!(v & NCC_PLL_EN) || !odiv[od])
+		return 0;
+	return 48 * (fd + 1) / (rd + 1) / odiv[od];
+}
+
+/* poll a status field; the first reads let a just-started switch show */
+static bool __init ncc_wait(void __iomem *reg, u32 mask, u32 want)
+{
+	unsigned int i;
+
+	for (i = 0; i < 100; i++)
+		readl(reg);
+	for (i = 0; i < 1000000; i++)
+		if ((readl(reg) & mask) == want)
+			return true;
+	return false;
+}
+
+static void __init nebulaos_x2000_cpu_clock(void __iomem *base)
+{
+	u32 ccr = readl(base + CPM_CPCCR), apcr = readl(base + CPM_CPAPCR);
+	u32 csr = readl(base + CPM_CPCSR), v;
+	unsigned int mhz = nebulaos_cpu_mhz, from = ncc_pll_mhz(apcr), i;
+	const char *why = NULL;
+
+	if (!mhz)
+		why = "nebulaos_cpu_mhz=0";
+	else if (mhz < 768 || mhz > 1200 || mhz % 24)
+		why = "nebulaos_cpu_mhz outside 768..1200 in steps of 24";
+	else if ((ccr >> 30) != 2 || ((ccr >> 28) & 3) != 1 || (ccr & 0xff) != 0x10)
+		why = "CPU and L2 are not on the APLL at /1 and /2";
+	else if (((ccr >> 26) & 3) == 1 || ((ccr >> 24) & 3) == 1)
+		why = "an AHB bus runs from SCLK_A";
+	else if (((readl(base + CPM_DDRCDR) >> 30) & 3) == 1)
+		why = "the DDR runs from SCLK_A";
+	else if (ncc_pll_mhz(readl(base + CPM_CPMPCR)) != 1500)
+		why = "the MPLL is not 1500 MHz";
+	else if ((apcr & NCC_APLL_MASK) != NCC_APLL_FIXED)
+		why = "the APLL setting is not the boot loader's";
+	else if ((csr & NCC_DIV_BUSY) || !(csr & NCC_CPU_MUX))
+		why = "a clock change is in progress";
+	for (i = 0; !why && i < ARRAY_SIZE(ncc_periph); i++)
+		if (!(readl(base + ncc_periph[i]) >> 30))
+			why = "a peripheral clock runs from SCLK_A";
+	for (i = 0; !why && i < ARRAY_SIZE(ncc_i2s); i++)
+		if (!((readl(base + ncc_i2s[i]) >> 30) & 1))
+			why = "an I2S clock runs from SCLK_A";
+	if (!why && from == mhz)
+		why = "already there";
+	if (why) {
+		pr_info("nebulaos-cpuclk: CPU stays at %u MHz: %s (CPCCR=0x%08x CPAPCR=0x%08x)\n",
+			from, why, ccr, apcr);
+		return;
+	}
+
+	/* 1. park: CPU /2, L2 /4 under CE_CPU, then CPU and L2 to MPLL */
+	v = (ccr & ~0xffu & ~((1u << 21) | (1u << 20))) | 0x31u;
+	writel(v | NCC_CE_CPU, base + CPM_CPCCR);
+	if (!ncc_wait(base + CPM_CPCSR, NCC_CDIV_BUSY, 0)) {
+		writel(v, base + CPM_CPCCR);
+		pr_err("nebulaos-cpuclk: divider change did not finish; CPU stays on the APLL\n");
+		return;
+	}
+	writel(v, base + CPM_CPCCR);
+	v = (v & ~(3u << 28)) | (2u << 28);
+	writel(v, base + CPM_CPCCR);
+	if (!ncc_wait(base + CPM_CPCSR, NCC_CPU_MUX, NCC_CPU_MUX)) {
+		/* the APLL stays untouched: whichever input the mux shows runs */
+		pr_err("nebulaos-cpuclk: CPU mux did not settle on the MPLL; APLL untouched\n");
+		return;
+	}
+
+	/* 2. APLL off, new feedback divider, on; wait until it is stable */
+	writel(0, base + CPM_CPAPCR);
+	writel(((mhz / 24 - 1) << 20) | NCC_APLL_FIXED, base + CPM_CPAPCR);
+	if (!ncc_wait(base + CPM_CPAPCR, NCC_PLL_ON, NCC_PLL_ON)) {
+		writel(0, base + CPM_CPAPCR);
+		writel((apcr & ~(NCC_PLL_ON | NCC_PLL_LOCK)) | NCC_PLL_EN, base + CPM_CPAPCR);
+		if (!ncc_wait(base + CPM_CPAPCR, NCC_PLL_ON, NCC_PLL_ON)) {
+			pr_err("nebulaos-cpuclk: the APLL does not lock; CPU stays on the MPLL (750 MHz)\n");
+			return;
+		}
+		pr_err("nebulaos-cpuclk: the APLL did not lock at %u MHz; back to %u MHz\n", mhz, from);
+		mhz = from;
+	}
+
+	/* 3. CPU and L2 back to SCLK_A (still /2 and /4), then /1 and /2 */
+	v = (v & ~(3u << 28)) | (1u << 28);
+	writel(v, base + CPM_CPCCR);
+	if (!ncc_wait(base + CPM_CPCSR, NCC_CPU_MUX, NCC_CPU_MUX)) {
+		pr_err("nebulaos-cpuclk: CPU mux did not settle on SCLK_A (CPCCR=0x%08x)\n",
+		       readl(base + CPM_CPCCR));
+		return;
+	}
+	v = (v & ~0xffu) | 0x10u;
+	writel(v | NCC_CE_CPU, base + CPM_CPCCR);
+	if (!ncc_wait(base + CPM_CPCSR, NCC_CDIV_BUSY, 0))
+		pr_err("nebulaos-cpuclk: divider change did not finish (return)\n");
+	writel(v, base + CPM_CPCCR);
+	pr_info("nebulaos-cpuclk: CPU %u -> %u MHz, L2 %u MHz (CPAPCR 0x%08x -> 0x%08x)\n",
+		from, ncc_pll_mhz(readl(base + CPM_CPAPCR)) / ((readl(base + CPM_CPCCR) & 0xf) + 1),
+		ncc_pll_mhz(readl(base + CPM_CPAPCR)) / (((readl(base + CPM_CPCCR) >> 4) & 0xf) + 1),
+		apcr, readl(base + CPM_CPAPCR));
+}
+
 /* Register x2000 clocks. */
 static void __init x2000_clk_init(struct device_node *np)
 {
@@ -321,6 +495,9 @@ static void __init x2000_clk_init(struct device_node *np)
 			panic("%s: failed to map registers\n", __func__);
 		}
 	}
+
+	/* before any clock is registered: see nebulaos_x2000_cpu_clock() */
+	nebulaos_x2000_cpu_clock(reg_base);
 
 	ctx = ingenic_clk_init(np, reg_base, NR_CLKS);
 	if (!ctx) {
