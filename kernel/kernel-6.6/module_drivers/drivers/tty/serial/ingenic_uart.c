@@ -923,13 +923,14 @@ static int serial_ingenic_startup(struct uart_port *port)
 	}
 
 	/*
-	 * Allocate the IRQ. An explicit oneshot threaded handler, not a
-	 * forced-threaded one: a forced thread runs under local_bh_disable(),
-	 * the per-CPU BH lock on PREEMPT_RT, so the UART thread would wait for
-	 * whatever forced-threaded handler (DWC2, MMC) holds it on that CPU.
-	 * The line stays masked until the thread returns, as before.
+	 * Allocate the IRQ. NebulaOS (#41, 2026-12-06): handled directly in
+	 * hard interrupt context again, as Creality's stock 4.4 kernel does
+	 * (request_irq(irq, serial_ingenic_irq, 0, ...)). The oneshot threaded
+	 * handler (b805e0898) existed only for PREEMPT_RT, which is off; it
+	 * turned every UART interrupt into mask, irq-thread wake-up (often on
+	 * the other hardware thread, via a mailbox IPI) and unmask.
 	 */
-	retval = request_threaded_irq(port->irq, NULL, serial_ingenic_irq, IRQF_ONESHOT, up->name, up);
+	retval = request_irq(port->irq, serial_ingenic_irq, 0, up->name, up);
 	if (retval) {
 		return retval;
 	}
