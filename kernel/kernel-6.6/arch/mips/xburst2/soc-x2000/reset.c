@@ -149,6 +149,39 @@ void jz_hibernate(void)
 	}
 }
 
+/*
+ * NebulaOS (#41 logs, 2026-12-07): power off on the Nebula Pad. The pad is
+ * fed by the printer, so the RTC hibernate request in jz_hibernate() does not
+ * remove its power. As pm_power_off, jz_hibernate() then printed in a loop
+ * with interrupts off before machine_power_off() had stopped the other CPU;
+ * that CPU's hard lockup detector panicked ~20 s later and the pad restarted
+ * (a reporter's "Shut down" came back as a restart, logged as a crash).
+ *
+ * Now: try hibernate exactly as before; if the power is still on after
+ * 200 ms, stop the hardware watchdog (nothing feeds it any more - it would
+ * reset the pad within a minute) and return. machine_power_off() then stops
+ * the other CPU and parks this one in machine_hang() (interrupts masked,
+ * WAIT): the pad stays stopped until the printer is switched off.
+ * /proc/jz/reset "poweroff" keeps the old jz_hibernate().
+ */
+static void nebulaos_power_off(void)
+{
+	local_irq_disable();
+	rtc_write_reg(RTC_HWFCR, HWFCR_WAIT_TIME(1000));
+	rtc_write_reg(RTC_HRCR, HRCR_WAIT_TIME(125));
+	rtc_write_reg(RTC_HWRSR, 0x0);
+	rtc_write_reg(RTC_HWCR, 0x0);
+	rtc_write_reg(RTC_RTCCR, inl(RTC_IOBASE + RTC_RTCCR) | (0x1 << 0));
+	rtc_write_reg(RTC_HCR, 0x1);
+	mdelay(200);
+
+	/* Still running: the power cannot be cut from here. */
+	outl(0, WDT_IOBASE + WDT_TCER);		/* watchdog counter off */
+	wdt_stop_count();			/* and its clock */
+	pr_emerg("nebulaos: power off: the pad cannot switch its own power off - "
+		 "system halted, safe to switch the printer off\n");
+}
+
 void jz_wdt_restart(char *command)
 {
 	printk("Restarting after 4 ms\n");
@@ -231,7 +264,7 @@ void jz_hibernate_restart(char *command)
 
 int __init reset_init(void)
 {
-	pm_power_off = jz_hibernate;
+	pm_power_off = nebulaos_power_off;	/* NebulaOS: was jz_hibernate */
 #ifdef CONFIG_HIBERNATE_RESET
 	_machine_restart = jz_hibernate_restart;
 #else
