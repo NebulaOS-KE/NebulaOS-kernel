@@ -53,7 +53,7 @@ static void uvc_queue_return_buffers(struct uvc_video_queue *queue,
 		struct uvc_buffer *buf = list_first_entry(&queue->irqqueue,
 							  struct uvc_buffer,
 							  queue);
-		list_del(&buf->queue);
+		list_del_init(&buf->queue);	/* NebulaOS (#41): see uvc_queue_next_buffer() */
 		buf->state = state;
 		vb2_buffer_done(&buf->buf.vb2_buf, vb2_state);
 	}
@@ -507,7 +507,19 @@ struct uvc_buffer *uvc_queue_next_buffer(struct uvc_video_queue *queue,
 	unsigned long flags;
 
 	spin_lock_irqsave(&queue->irqlock, flags);
-	list_del(&buf->queue);
+	/*
+	 * NebulaOS (#41, 2026-12-07): the queue may have been cancelled while
+	 * this buffer was being filled (uvc_queue_return_buffers() already took
+	 * it off the list and gave it back). Removing it a second time hit
+	 * LIST_POISON (kernel oops); releasing it again would complete it twice.
+	 */
+	if (list_empty(&buf->queue)) {
+		nextbuf = __uvc_queue_get_current_buffer(queue);
+		spin_unlock_irqrestore(&queue->irqlock, flags);
+		pr_warn_ratelimited("uvcvideo: buffer already returned by a queue cancel, skipped\n");
+		return nextbuf;
+	}
+	list_del_init(&buf->queue);
 	nextbuf = __uvc_queue_get_current_buffer(queue);
 	spin_unlock_irqrestore(&queue->irqlock, flags);
 

@@ -1701,8 +1701,41 @@ static void uvc_video_complete(struct urb *urb)
 
 	switch (urb->status) {
 	case 0:
+		atomic_set(&stream->xfer_errors, 0);
 		break;
 
+	/*
+	 * NebulaOS (#41, 2026-12-07): a transient transfer error (bad CRC,
+	 * timeout, babble) on one URB. Mainline cancels the whole buffer queue
+	 * here. That returns buffers to user space while an earlier URB's
+	 * deferred copy (async_wq, often on the other CPU) still holds them; the
+	 * copy's later release completes or requeues a buffer that was already
+	 * given back, and the irqqueue list is corrupted (oops in
+	 * uvc_queue_next_buffer, list_del on LIST_POISON, after a burst of -71
+	 * errors on a reporter's Nebula Pad). Instead drop only the frame in
+	 * progress and resubmit the URB. A run of errors (device gone or
+	 * wedged) still falls back to the mainline cancel.
+	 */
+	case -EPROTO:
+	case -EILSEQ:
+	case -EOVERFLOW:
+	case -ETIME:
+		if (stream->frozen)
+			return;
+		if (atomic_inc_return(&stream->xfer_errors) <= 64) {
+			dev_warn_ratelimited(&stream->intf->dev,
+				"Transfer error (%d), dropping the current frame.\n",
+				urb->status);
+			buf = uvc_queue_get_current_buffer(queue);
+			if (buf)
+				buf->error = 1;
+			ret = uvc_submit_urb(uvc_urb, GFP_ATOMIC);
+			if (ret >= 0)
+				return;
+			dev_err(&stream->intf->dev,
+				"Failed to resubmit video URB (%d).\n", ret);
+		}
+		fallthrough;
 	default:
 		dev_warn(&stream->intf->dev,
 			 "Non-zero status (%d) in video completion handler.\n",
@@ -2182,6 +2215,7 @@ int uvc_video_resume(struct uvc_streaming *stream, int reset)
 		usb_set_interface(stream->dev->udev, stream->intfnum, 0);
 
 	stream->frozen = 0;
+	atomic_set(&stream->xfer_errors, 0);
 
 	uvc_video_clock_reset(stream);
 

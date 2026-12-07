@@ -464,6 +464,8 @@ struct uvc_streaming {
 
 	/* Buffers queue. */
 	unsigned int frozen : 1;
+	/* NebulaOS (#41): consecutive transient URB errors, see uvc_video_complete(). */
+	atomic_t xfer_errors;
 	struct uvc_video_queue queue;
 	struct workqueue_struct *async_wq;
 	void (*decode)(struct uvc_urb *uvc_urb, struct uvc_buffer *buf,

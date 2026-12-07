@@ -127,6 +127,8 @@ void percpu_mailbox_init(int cpu)
 /*
  * Code to run on secondary just after probing the CPU
  */
+void nebulaos_resetpc_capture(void);	/* nebulaos_resetpc.c (#41) */
+
 static void xburst2_init_secondary(void)
 {
 	int cpu = smp_processor_id();
@@ -140,6 +142,7 @@ static void xburst2_init_secondary(void)
 		dump_stack();
 		while (1);
 	}
+	nebulaos_resetpc_capture();
 	pr_info("#### now starting init for cpu : %d\n", cpu);
 	clear_c0_cause(CAUSEF_IP);
 	clear_c0_status(ST0_IM);
