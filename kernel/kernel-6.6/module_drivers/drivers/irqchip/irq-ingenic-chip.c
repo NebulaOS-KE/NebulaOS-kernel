@@ -544,7 +544,13 @@ void ingenic_irq_cpumask_idle(int idle)
 {
 	struct core_irq_chips *irq_chips = &g_irq_chips;
 	struct irq_chip_data *chip = &irq_chips->chip_data;
-	int cpu = smp_processor_id();
+	int cpu;
+
+	/* Only the optional IRQ migration path consumes irq_idle_mask. */
+	if (!nebulaos_irq_migration)
+		return;
+
+	cpu = smp_processor_id();
 	irq_lock(chip);
 	if (idle) {
 		cpumask_set_cpu(cpu, &chip->irq_idle_mask);
