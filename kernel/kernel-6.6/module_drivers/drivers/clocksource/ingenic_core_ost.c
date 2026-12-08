@@ -122,6 +122,7 @@ struct core_ost_chip {
 } g_core_ost;
 
 static raw_spinlock_t clocksource_lock;
+static u64 nebulaos_ost_read_cnt(void __iomem *iobase);
 
 static u64 core_clocksource_get_cycles(struct clocksource *cs)
 {
@@ -131,6 +132,11 @@ static u64 core_clocksource_get_cycles(struct clocksource *cs)
 	} cycle;
 	struct tmr_src *tmr = container_of(cs, struct tmr_src, cs);
 	unsigned long flags;
+
+	/* X2000: direct CNTH is live, not the latch shared by low-word reads. */
+	if (IS_ENABLED(CONFIG_SOC_X2000))
+		return nebulaos_ost_read_cnt(tmr->iobase);
+
 	raw_spin_lock_irqsave(&clocksource_lock, flags);
 	void __iomem *iobase = tmr->iobase;
 
@@ -226,6 +232,9 @@ static unsigned long long sched_clock(void)
 	if (!ost_readl(tmr->iobase + G_OSTER)) {
 		return 0LL;
 	}
+	if (IS_ENABLED(CONFIG_SOC_X2000))
+		return nebulaos_ost_read_cnt(tmr->iobase);
+
 	/* NebulaOS: printk timestamps come through here. If clocksource_lock
 	 * is held by a frozen CPU, the freeze dump (nebulaos_core_ost_dump via
 	 * the watchdog pre-timeout) would hang on its first line. So never
@@ -489,8 +498,11 @@ void nebulaos_core_ost_dump(void)
 	struct tmr_src *tmr = &g_tmr_src;
 	int i;
 
-	pr_emerg("nebulaos-ost: clocksource_lock %s, reading global OST\n",
-		 raw_spin_is_locked(&clocksource_lock) ? "HELD" : "free");
+	if (IS_ENABLED(CONFIG_SOC_X2000))
+		pr_emerg("nebulaos-ost: reading global OST (lockless)\n");
+	else
+		pr_emerg("nebulaos-ost: clocksource_lock %s, reading global OST\n",
+			 raw_spin_is_locked(&clocksource_lock) ? "HELD" : "free");
 	if (tmr->iobase)
 		pr_emerg("nebulaos-ost: global ER=%x CNT=%08x:%08x\n",
 			 ost_readl(tmr->iobase + G_OSTER),
