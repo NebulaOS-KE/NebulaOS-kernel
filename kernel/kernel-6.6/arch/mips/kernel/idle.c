@@ -69,7 +69,6 @@ void ingenic_wait_irqoff(void)
 		"       sync                    \n"
 		"       wait                    \n"
 		"       .set    pop             \n");
-	raw_local_irq_enable();
 }
 
 /*
