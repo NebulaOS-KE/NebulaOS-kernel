@@ -36,6 +36,15 @@
  * detail), so a recording from a frozen boot says what was recorded.
  *
  * Cost: one irq-save section and five uncached stores per event.
+ *
+ * Test build 7 (#41, 2026-12-09): OFF unless booted with
+ * nebulaos_flightrec=1. The 1.0.6 test 6 freeze stopped CPU0 in this
+ * function's `sync` after an uncached store: at ~52,000 events/s that is
+ * ~260,000 uncached DRAM writes, each behind a full barrier, every second -
+ * the biggest memory-path difference to stock 4.4, which records nothing.
+ * Off, the previous boot's recording (if any) is still shown once at
+ * /proc/nebulaos_flightrec_prev and the area is invalidated; the reset-PC
+ * readout (nebulaos_resetpc) does not depend on the recorder.
  */
 #include <linux/crc32.h>
 #include <linux/init.h>
@@ -127,12 +136,13 @@ static DEFINE_PER_CPU(int, nfr_busy);	/* inside __nebulaos_fr_log: its clock rea
 
 static void *nfr_prev;		/* copy of the previous boot's area, or NULL */
 static size_t nfr_size;
-static bool nfr_param_off;
+static bool nfr_param_on;
 static bool nfr_detail_param_on;
 
+/* Test build 7 (#41): no recording unless booted with nebulaos_flightrec=1. */
 static int __init nfr_param(char *s)
 {
-	nfr_param_off = s && (s[0] == '0' || s[0] == 'n' || s[0] == 'N');
+	nfr_param_on = s && (s[0] == '1' || s[0] == 'y' || s[0] == 'Y');
 	return 1;
 }
 __setup("nebulaos_flightrec=", nfr_param);
@@ -705,8 +715,12 @@ static int __init nfr_init(void)
 
 	proc_create("nebulaos_flightrec_prev", 0400, NULL, &nfr_prev_ops);
 
-	if (nfr_param_off) {
-		pr_info("nebulaos-flightrec: disabled by nebulaos_flightrec=0 (previous boot kept)\n");
+	if (!nfr_param_on) {
+		/* Not recording: invalidate the area, so a later boot does not
+		 * show this (older) recording again as its previous boot's. */
+		__raw_writel(0, &h->magic);
+		pr_info("nebulaos-flightrec: off (records only with nebulaos_flightrec=1); previous boot %s\n",
+			nfr_prev ? "saved" : "had no recording");
 		return 0;
 	}
 

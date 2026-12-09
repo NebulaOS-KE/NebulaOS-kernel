@@ -147,7 +147,8 @@ config NEBULAOS_FLIGHTREC
 	  "nebulaos,flightrec" no-map reserved-memory area, so the last events
 	  before a watchdog reset can be read after the next boot from
 	  /proc/nebulaos_flightrec_prev. For hard freezes that leave no other
-	  trace. Off at boot with nebulaos_flightrec=0.
+	  trace. Records only when booted with nebulaos_flightrec=1
+	  (test build 7, #41).
 
 config NEBULAOS_IRQ_THREAD_PRIO
 	string "SCHED_FIFO priorities of IRQ threads, by action name"

@@ -561,15 +561,16 @@ int ingenicfb_mmap(struct fb_info *info, struct vm_area_struct *vma)
 	pgprot_val(vma->vm_page_prot) |= _CACHE_CACHABLE_NONCOHERENT;
 #else
 	/*
-	 * NebulaOS (#27): the vendor 6.x mapping, "Write-Acceleration"
-	 * (_CACHE_CACHABLE_WA = _CACHE_UNCACHED_ACCELERATED on XBurst2, CCA 1,
-	 * the core's write-combining path). Creality's stock 4.4 soc_fb.ko maps
-	 * CCA 0 (cacheable write-through) instead. Test builds 3-5 compared
-	 * both (switch ingenic_fb_stage.fb_cca); test build 4/1.0.5-test4 ran
-	 * with CCA 1 and is the tested baseline, so 1.0.5 keeps CCA 1 fixed.
+	 * NebulaOS (#41, test build 7): CCA 0 (cacheable write-through), as
+	 * Creality's stock 4.4 soc_fb.ko (jzfb_mmap clears the cache bits).
+	 * 1.0.5 and the 1.0.6 test builds 1-6 used the vendor 6.x mapping,
+	 * "Write-Acceleration" (_CACHE_CACHABLE_WA = _CACHE_UNCACHED_ACCELERATED
+	 * on XBurst2, CCA 1, the core's write-combining path); CCA 0 was never
+	 * print-tested. The #41 freeze is a memory write that never completes
+	 * while both hardware threads run, and the screen writes this mapping
+	 * all through a print.
 	 */
-	pgprot_val(vma->vm_page_prot) |= _CACHE_UNCACHED_ACCELERATED;
-	pr_info_once("ingenicfb: user mapping CCA 1 (write-acceleration, vendor 6.x)\n");
+	pr_info_once("ingenicfb: user mapping CCA 0 (cacheable write-through, as stock 4.4)\n");
 #endif
 	if (io_remap_pfn_range(vma, vma->vm_start, off >> PAGE_SHIFT,
 	                       vma->vm_end - vma->vm_start, vma->vm_page_prot)) {
