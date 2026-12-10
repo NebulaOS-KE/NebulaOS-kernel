@@ -4,6 +4,13 @@
 #include <linux/of_address.h>
 #include <linux/syscore_ops.h>
 #include <linux/clk.h>
+#include <linux/delay.h>
+#include <linux/math.h>
+#include <linux/minmax.h>
+#include <linux/mutex.h>
+#include <linux/proc_fs.h>
+#include <linux/seq_file.h>
+#include <asm/cpu-info.h>
 
 #include <dt-bindings/clock/ingenic-x2000.h>
 
@@ -332,10 +339,30 @@ unsigned int x2000_nr_clk_reg_sleep = ARRAY_SIZE(x2000_clk_reg_sleep);
  * under CE_CPU. Nothing is written unless CPU and L2 are the APLL's only
  * users; the APLL is never switched off while the CPU runs from it; a PLL
  * that does not lock gets its old setting back.
+ *
+ * NebulaOS 1.0.6: the same change also runs after boot, through
+ * /proc/nebulaos_cpu_mhz (root): reading gives the CPU clock now, from the
+ * registers; writing N (768..1200, a multiple of 24) moves the CPU to N with
+ * the same checks and steps, interrupts off on the writing CPU (the other
+ * hardware thread keeps running, as with tools/hwcap/cpuclk.c), and sets
+ * the delay loop (loops_per_jiffy, each CPU's udelay_val) to its boot value
+ * x new / boot clock: before a faster change, after a slower one, so that a
+ * delay on the other CPU never runs short (as upstream cpufreq does). The
+ * timers (core OST, sched_clock) run from the 24 MHz EXT clock and do not
+ * move. The CPU speed setting (Settings > System) is applied this way early
+ * in boot by /etc/init.d/S03nebulaos-cpu-speed; 912 MHz is the default and
+ * needs no write. CPCCR is written without the clock provider's spinlock:
+ * that lock also serves every gate, and the other CPU would spin on it with
+ * interrupts off for the whole change; nothing else writes CPCCR after boot.
+ * Limits: the common clock framework keeps the boot rates of
+ * "apll"/"div_cpu"/"div_l2c" (nothing reads them after boot), and a CPU
+ * taken offline and back would recalibrate from its boot-time delay value
+ * (NebulaOS never takes a CPU offline or suspends).
  */
 #define NEBULAOS_CPU_MHZ_DEFAULT	912
 
 static unsigned int nebulaos_cpu_mhz __initdata = NEBULAOS_CPU_MHZ_DEFAULT;
+static void __iomem *ncc_base;
 
 static int __init nebulaos_cpu_mhz_param(char *s)
 {
@@ -361,17 +388,17 @@ early_param("nebulaos_cpu_mhz", nebulaos_cpu_mhz_param);
 #define NCC_APLL_MASK	(~((0x1ffu << 20) | NCC_PLL_ON | NCC_PLL_LOCK))
 
 /* clock muxes that can pick SCLK_A (= the APLL) with the value 0 */
-static const u16 ncc_periph[] __initconst = {
+static const u16 ncc_periph[] = {
 	CPM_LPCDR, CPM_MSC0CDR, CPM_MSC1CDR, CPM_MSC2CDR, CPM_SFCCDR, CPM_SSICDR,
 	CPM_CIMCDR, CPM_PWMCDR, CPM_ISPCDR, CPM_RSACDR, CPM_MACCDR, CPM_MACTXCDR,
 	CPM_MACTXCDR1, CPM_MACPTP,
 };
 /* one-bit muxes (bit 30): 0 SCLK_A, 1 EPLL */
-static const u16 ncc_i2s[] __initconst = {
+static const u16 ncc_i2s[] = {
 	CPM_I2S0CDR, CPM_I2S1CDR, CPM_I2S2CDR, CPM_I2S3CDR,
 };
 
-static unsigned int __init ncc_pll_mhz(u32 v)
+static unsigned int ncc_pll_mhz(u32 v)
 {
 	static const u8 odiv[8] = { 0, 2, 4, 8, 16, 32, 64, 0 };
 	unsigned int fd = (v >> 20) & 0x1ff, rd = (v >> 14) & 0x3f, od = (v >> 11) & 7;
@@ -382,7 +409,7 @@ static unsigned int __init ncc_pll_mhz(u32 v)
 }
 
 /* poll a status field; the first reads let a just-started switch show */
-static bool __init ncc_wait(void __iomem *reg, u32 mask, u32 want)
+static bool ncc_wait(void __iomem *reg, u32 mask, u32 want)
 {
 	unsigned int i;
 
@@ -394,13 +421,48 @@ static bool __init ncc_wait(void __iomem *reg, u32 mask, u32 want)
 	return false;
 }
 
-static void __init nebulaos_x2000_cpu_clock(void __iomem *base)
+/* the CPU clock now: CPU/L2 mux (SCLK_A or MPLL) and the CPU divider */
+static unsigned int ncc_cpu_mhz(void __iomem *base)
+{
+	u32 ccr = readl(base + CPM_CPCCR);
+	unsigned int src;
+
+	switch ((ccr >> 28) & 3) {
+	case 1:		/* SCLK_A: the APLL or the 24 MHz EXT clock */
+		if ((ccr >> 30) == 2)
+			src = ncc_pll_mhz(readl(base + CPM_CPAPCR));
+		else
+			src = (ccr >> 30) == 1 ? 24 : 0;
+		break;
+	case 2:		/* MPLL */
+		src = ncc_pll_mhz(readl(base + CPM_CPMPCR));
+		break;
+	default:
+		return 0;
+	}
+	return src / ((ccr & 0xf) + 1);
+}
+
+/* one change; no printk here (the run-time caller has interrupts off) */
+struct ncc_result {
+	unsigned int from, to;	/* CPU MHz before and after */
+	const char *why;	/* refused: nothing was written */
+	const char *err;	/* failed after writing: "to" is where it runs */
+	bool same;		/* already at the requested clock */
+	u32 ccr, apcr;		/* registers before */
+};
+
+static void ncc_change(void __iomem *base, unsigned int mhz, struct ncc_result *r)
 {
 	u32 ccr = readl(base + CPM_CPCCR), apcr = readl(base + CPM_CPAPCR);
 	u32 csr = readl(base + CPM_CPCSR), v;
-	unsigned int mhz = nebulaos_cpu_mhz, from = ncc_pll_mhz(apcr), i;
+	unsigned int from = ncc_pll_mhz(apcr), i;
 	const char *why = NULL;
 
+	memset(r, 0, sizeof(*r));
+	r->ccr = ccr;
+	r->apcr = apcr;
+	r->from = r->to = ncc_cpu_mhz(base);
 	if (!mhz)
 		why = "nebulaos_cpu_mhz=0";
 	else if (mhz < 768 || mhz > 1200 || mhz % 24)
@@ -423,11 +485,12 @@ static void __init nebulaos_x2000_cpu_clock(void __iomem *base)
 	for (i = 0; !why && i < ARRAY_SIZE(ncc_i2s); i++)
 		if (!((readl(base + ncc_i2s[i]) >> 30) & 1))
 			why = "an I2S clock runs from SCLK_A";
-	if (!why && from == mhz)
+	if (!why && from == mhz) {
 		why = "already there";
+		r->same = true;
+	}
 	if (why) {
-		pr_info("nebulaos-cpuclk: CPU stays at %u MHz: %s (CPCCR=0x%08x CPAPCR=0x%08x)\n",
-			from, why, ccr, apcr);
+		r->why = why;
 		return;
 	}
 
@@ -436,16 +499,16 @@ static void __init nebulaos_x2000_cpu_clock(void __iomem *base)
 	writel(v | NCC_CE_CPU, base + CPM_CPCCR);
 	if (!ncc_wait(base + CPM_CPCSR, NCC_CDIV_BUSY, 0)) {
 		writel(v, base + CPM_CPCCR);
-		pr_err("nebulaos-cpuclk: divider change did not finish; CPU stays on the APLL\n");
-		return;
+		r->err = "divider change did not finish; CPU stays on the APLL";
+		goto out;
 	}
 	writel(v, base + CPM_CPCCR);
 	v = (v & ~(3u << 28)) | (2u << 28);
 	writel(v, base + CPM_CPCCR);
 	if (!ncc_wait(base + CPM_CPCSR, NCC_CPU_MUX, NCC_CPU_MUX)) {
 		/* the APLL stays untouched: whichever input the mux shows runs */
-		pr_err("nebulaos-cpuclk: CPU mux did not settle on the MPLL; APLL untouched\n");
-		return;
+		r->err = "CPU mux did not settle on the MPLL; APLL untouched";
+		goto out;
 	}
 
 	/* 2. APLL off, new feedback divider, on; wait until it is stable */
@@ -455,31 +518,138 @@ static void __init nebulaos_x2000_cpu_clock(void __iomem *base)
 		writel(0, base + CPM_CPAPCR);
 		writel((apcr & ~(NCC_PLL_ON | NCC_PLL_LOCK)) | NCC_PLL_EN, base + CPM_CPAPCR);
 		if (!ncc_wait(base + CPM_CPAPCR, NCC_PLL_ON, NCC_PLL_ON)) {
-			pr_err("nebulaos-cpuclk: the APLL does not lock; CPU stays on the MPLL (750 MHz)\n");
-			return;
+			r->err = "the APLL does not lock; CPU stays on the MPLL (750 MHz)";
+			goto out;
 		}
-		pr_err("nebulaos-cpuclk: the APLL did not lock at %u MHz; back to %u MHz\n", mhz, from);
-		mhz = from;
+		r->err = "the APLL did not lock at the new clock; back to the old one";
 	}
 
 	/* 3. CPU and L2 back to SCLK_A (still /2 and /4), then /1 and /2 */
 	v = (v & ~(3u << 28)) | (1u << 28);
 	writel(v, base + CPM_CPCCR);
 	if (!ncc_wait(base + CPM_CPCSR, NCC_CPU_MUX, NCC_CPU_MUX)) {
-		pr_err("nebulaos-cpuclk: CPU mux did not settle on SCLK_A (CPCCR=0x%08x)\n",
-		       readl(base + CPM_CPCCR));
-		return;
+		r->err = "CPU mux did not settle on SCLK_A";
+		goto out;
 	}
 	v = (v & ~0xffu) | 0x10u;
 	writel(v | NCC_CE_CPU, base + CPM_CPCCR);
 	if (!ncc_wait(base + CPM_CPCSR, NCC_CDIV_BUSY, 0))
-		pr_err("nebulaos-cpuclk: divider change did not finish (return)\n");
+		r->err = "divider change did not finish (return)";
 	writel(v, base + CPM_CPCCR);
-	pr_info("nebulaos-cpuclk: CPU %u -> %u MHz, L2 %u MHz (CPAPCR 0x%08x -> 0x%08x)\n",
-		from, ncc_pll_mhz(readl(base + CPM_CPAPCR)) / ((readl(base + CPM_CPCCR) & 0xf) + 1),
-		ncc_pll_mhz(readl(base + CPM_CPAPCR)) / (((readl(base + CPM_CPCCR) >> 4) & 0xf) + 1),
-		apcr, readl(base + CPM_CPAPCR));
+out:
+	r->to = ncc_cpu_mhz(base);
 }
+
+static void ncc_report(void __iomem *base, const struct ncc_result *r, const char *when)
+{
+	u32 ccr = readl(base + CPM_CPCCR), apcr = readl(base + CPM_CPAPCR);
+
+	if (r->why)
+		pr_info("nebulaos-cpuclk: CPU stays at %u MHz: %s (CPCCR=0x%08x CPAPCR=0x%08x)%s\n",
+			r->from, r->why, r->ccr, r->apcr, when);
+	else if (r->err)
+		pr_err("nebulaos-cpuclk: %s - CPU %u -> %u MHz (CPCCR=0x%08x CPAPCR=0x%08x)%s\n",
+		       r->err, r->from, r->to, ccr, apcr, when);
+	else
+		pr_info("nebulaos-cpuclk: CPU %u -> %u MHz, L2 %u MHz (CPAPCR 0x%08x -> 0x%08x)%s\n",
+			r->from, r->to,
+			ncc_pll_mhz(apcr) / (((ccr >> 4) & 0xf) + 1), r->apcr, apcr, when);
+}
+
+static void __init nebulaos_x2000_cpu_clock(void __iomem *base)
+{
+	struct ncc_result r;
+
+	ncc_change(base, nebulaos_cpu_mhz, &r);
+	ncc_report(base, &r, "");
+}
+
+/*
+ * The delay loop counts CPU cycles. Its values at the boot clock (every CPU
+ * has calibrated by late_initcall) are the reference: a change sets
+ * reference x mhz / boot clock, so no rounding piles up over changes.
+ */
+static unsigned int ncc_ref_mhz;
+static unsigned long ncc_ref_lpj;
+static unsigned int ncc_ref_udelay[NR_CPUS];
+
+static void ncc_set_delay(unsigned int mhz)
+{
+	unsigned int cpu;
+
+	if (!ncc_ref_mhz || !mhz)
+		return;
+	for_each_possible_cpu(cpu)
+		cpu_data[cpu].udelay_val = mult_frac(ncc_ref_udelay[cpu], mhz, ncc_ref_mhz);
+	loops_per_jiffy = mult_frac(ncc_ref_lpj, mhz, ncc_ref_mhz);
+}
+
+static DEFINE_MUTEX(ncc_lock);
+
+static int ncc_proc_show(struct seq_file *m, void *v)
+{
+	seq_printf(m, "%u\n", ncc_cpu_mhz(ncc_base));
+	return 0;
+}
+
+static int ncc_proc_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, ncc_proc_show, NULL);
+}
+
+static ssize_t ncc_proc_write(struct file *file, const char __user *buf,
+			      size_t len, loff_t *pos)
+{
+	struct ncc_result r;
+	unsigned long flags;
+	unsigned int mhz, from;
+	int ret;
+
+	ret = kstrtouint_from_user(buf, len, 10, &mhz);
+	if (ret)
+		return ret;
+	if (mhz < 768 || mhz > 1200 || mhz % 24)
+		return -EINVAL;
+	mutex_lock(&ncc_lock);
+	local_irq_save(flags);
+	from = ncc_cpu_mhz(ncc_base);
+	if (from && mhz > from)
+		ncc_set_delay(mhz);		/* faster: longer delays first */
+	ncc_change(ncc_base, mhz, &r);
+	ncc_set_delay(r.to ? r.to : max(from, mhz));
+	local_irq_restore(flags);
+	mutex_unlock(&ncc_lock);
+	if (!r.same)
+		ncc_report(ncc_base, &r, " (run time)");
+	if (r.why && !r.same)
+		return -EBUSY;
+	return r.err ? -EIO : len;
+}
+
+static const struct proc_ops ncc_proc_ops = {
+	.proc_open	= ncc_proc_open,
+	.proc_read	= seq_read,
+	.proc_lseek	= seq_lseek,
+	.proc_release	= single_release,
+	.proc_write	= ncc_proc_write,
+};
+
+static int __init ncc_proc_init(void)
+{
+	unsigned int cpu;
+
+	if (!ncc_base)
+		return 0;
+	/* after smp_init: every CPU has calibrated at the boot clock */
+	ncc_ref_mhz = ncc_cpu_mhz(ncc_base);
+	ncc_ref_lpj = loops_per_jiffy;
+	for_each_possible_cpu(cpu)
+		ncc_ref_udelay[cpu] = cpu_data[cpu].udelay_val;
+	if (!proc_create("nebulaos_cpu_mhz", 0644, NULL, &ncc_proc_ops))
+		return -ENOMEM;
+	return 0;
+}
+late_initcall(ncc_proc_init);
 
 /* Register x2000 clocks. */
 static void __init x2000_clk_init(struct device_node *np)
@@ -498,6 +668,7 @@ static void __init x2000_clk_init(struct device_node *np)
 
 	/* before any clock is registered: see nebulaos_x2000_cpu_clock() */
 	nebulaos_x2000_cpu_clock(reg_base);
+	ncc_base = reg_base;
 
 	ctx = ingenic_clk_init(np, reg_base, NR_CLKS);
 	if (!ctx) {
