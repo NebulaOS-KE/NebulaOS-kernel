@@ -75,11 +75,34 @@ reset-status registers are what the firmware's `nebulaos-blackbox` reads after a
 The fourth layer - freeze diagnosis and the black box, eleven commits - is large enough to have
 its own page: [Freeze diagnosis](Freeze-Diagnosis).
 
+## 1.0.6: the mid-print freeze work (#41) and the CPU speed switch
+
+Added on `openke` after 1.0.5 (`a0e118e8`); NebulaOS 1.0.6 pins `32d57ad5`. Each was tried in a
+#41 test build first; the issue is not closed (see Freeze diagnosis).
+
+| Commit | Change | Subsystem |
+|---|---|---|
+| `0f3d00fac` | CPU at 912 MHz instead of 1200 (ke-dev computed wrong floating-point results at 1200 with both threads busy) | `clk/ingenic/clk-x2000` |
+| `86702d82b`, `7ae43cdd7` | 864 MHz tried, back to 912 (Tim's decision) | `clk/ingenic/clk-x2000` |
+| `0b47c2c9c` | defconfig: an oops is a panic; madvise/fadvise; no uevent helper | configs |
+| `3d909b347` | XBurst2: sync in spin loops and after unlock, as stock 4.4 | `arch/mips` |
+| `70a9ff639` | UART interrupt handled directly again, as stock 4.4 | `tty/serial/ingenic` |
+| `e7d43c299` | the reset PC per CPU recorded at boot; uvcvideo survives transfer-error bursts | `arch/mips`, `media/usb/uvc` |
+| `eb59e84de` | power off halts the pad instead of ending in a lockup panic | `arch/mips/xburst2` |
+| `6de4ca69b`, `9470a395e`, `fe857a414` | idle returns with interrupts off; no idle-mask bookkeeping while IRQ migration is off; the global OST read without the shared lock (outside review) | `arch/mips`, `irqchip`, `clocksource` |
+| `1131814a1` | screen memory and the flight recorder as stock 4.4 (test build 7: recorder off by default, `nebulaos_flightrec=1` turns it on) | `video/fbdev/ingenic`, black box |
+| `32d57ad5a` | `/proc/nebulaos_cpu_mhz` (root, 0644): the CPU clock at run time, 912 or 1200, with the boot-time steps and the delay loop (`udelay_val`, `loops_per_jiffy`) scaled from boot references - raised before a faster clock. Written once at boot by the firmware's `S03nebulaos-cpu-speed` (Settings > System). Host simulation: `tools/testing/nebulaos/clk-x2000-sim/run.sh` | `clk/ingenic/clk-x2000` |
+
+Measured on ke-dev with 1.0.6: boot at 912 MHz (`CPAPCR 0x0250086d`, BogoMIPS ~1817); switched
+to 1200 MHz at run time, the registers equal Creality's stock 1200 (`CPAPCR 0x0310086d`, L2 600
+MHz) and BogoMIPS is 2390.77 on both CPUs.
+
 ## Not covered here
 
 - **The vendor SDK itself.** Most of this repository is Ingenic's, including `frameworks/`,
   `development/` and `external/`. Its own documentation is under `docs/doc/`, partly in Chinese.
-- **Hardware behaviour.** Nothing on this page was observed on a printer by its author.
+- **Hardware behaviour.** Apart from the 1.0.6 measurements above, nothing on this page was
+  observed on a printer by its author.
 - **U-Boot**, which lives in `u-boot/` and has its own vendor history.
 - **Real-time latency figures.** The [scheduling model](Scheduling-Model) is stated; no latency
   was measured here.
