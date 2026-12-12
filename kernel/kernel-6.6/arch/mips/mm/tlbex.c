@@ -1987,6 +1987,14 @@ static void build_r3000_tlb_modify_handler(void)
 
 static bool cpu_has_tlbex_tlbp_race(void)
 {
+#ifdef CONFIG_MACH_XBURST2
+	/*
+	 * NebulaOS (#41, 1.0.7 test): Ingenic b8040d22 (2025-09-08) - the
+	 * XBurst2 hardware threads share the TLB, so a sibling can replace our
+	 * entry between tlbp and tlbwi. Always take the race-safe path.
+	 */
+	return true;
+#endif
 	/*
 	 * When a Hardware Table Walker is running it can replace TLB entries
 	 * at any time, leading to a race between it & the CPU.
@@ -2120,7 +2128,9 @@ static void build_r4000_tlb_load_handler(void)
 		 * also have dedicated RiXi exception handlers, so this
 		 * shouldn't be hit.
 		 */
+#ifndef CONFIG_MACH_XBURST2
 		WARN(cpu_has_tlbex_tlbp_race(), "Unhandled race in RiXi path");
+#endif
 
 		uasm_i_tlbr(&p);
 
@@ -2186,7 +2196,9 @@ static void build_r4000_tlb_load_handler(void)
 		 * also have dedicated RiXi exception handlers, so this
 		 * shouldn't be hit.
 		 */
+#ifndef CONFIG_MACH_XBURST2
 		WARN(cpu_has_tlbex_tlbp_race(), "Unhandled race in RiXi path");
+#endif
 
 		uasm_i_tlbr(&p);
 
