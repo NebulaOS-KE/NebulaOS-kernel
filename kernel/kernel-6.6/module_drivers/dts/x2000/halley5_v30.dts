@@ -656,6 +656,8 @@
 
 &msc1 {
 	status = "okay";
+	/* #41 isolation test: bypass SDIO DMA for Wi-Fi, not eMMC. */
+	pio-mode;
 	/* OpenKE (2026-07-22, FIRMWARE.md sec 52): reverted back to the base "ingenic,sdhci"
 	 * compatible (sdhci-ingenic.c) - sec 47's "wrong driver entirely" finding was itself
 	 * wrong. Disassembled the real, live, WORKING soc_msc.ko off the stock device (not
