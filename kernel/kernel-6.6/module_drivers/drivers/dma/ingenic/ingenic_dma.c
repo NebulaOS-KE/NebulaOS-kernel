@@ -661,12 +661,12 @@ static enum dma_status ingenic_dma_tx_status(struct dma_chan *chan,
 
 static void ingenic_dma_start_trans(struct ingenic_dma_chan *dmac)
 {
-	static struct virt_dma_desc *vd = NULL;
 	struct ingenic_dma_sdesc *sdesc;
 	int i;
 
 	if (!dmac->sdesc) {
-		vd = vchan_next_desc(&dmac->vc);
+		struct virt_dma_desc *vd = vchan_next_desc(&dmac->vc);
+
 		if (!vd) {
 			return;
 		}
@@ -708,7 +708,7 @@ static void ingenic_dma_start_trans(struct ingenic_dma_chan *dmac)
 	} else {
 		sdesc = dmac->sdesc;
 		WARN_ON_ONCE((!sdesc->cyclic));
-		WARN_ON_ONCE((!vd->tx.callback));
+		WARN_ON_ONCE((!sdesc->vd.tx.callback));
 		WARN_ON_ONCE((!dmac->fake_cyclic));
 		sdesc->status = STAT_RUNNING;
 		sdesc->curr_desc++;
