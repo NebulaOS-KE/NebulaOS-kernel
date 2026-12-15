@@ -1590,6 +1590,16 @@ static int sysctl_random_min_urandom_seed = CRNG_RESEED_INTERVAL / HZ;
 static int sysctl_random_write_wakeup_bits = POOL_READY_BITS;
 static int sysctl_poolsize = POOL_BITS;
 static u8 sysctl_bootid[UUID_SIZE];
+static DEFINE_SPINLOCK(bootid_spinlock);
+
+void get_boot_uuid(u8 *uuid)
+{
+	spin_lock(&bootid_spinlock);
+	if (!sysctl_bootid[8])
+		generate_random_uuid(sysctl_bootid);
+	memcpy(uuid, sysctl_bootid, UUID_SIZE);
+	spin_unlock(&bootid_spinlock);
+}
 
 /*
  * This function is used to return both the bootid UUID, and random
@@ -1614,12 +1624,8 @@ static int proc_do_uuid(struct ctl_table *table, int write, void *buf,
 		uuid = tmp_uuid;
 		generate_random_uuid(uuid);
 	} else {
-		static DEFINE_SPINLOCK(bootid_spinlock);
-
-		spin_lock(&bootid_spinlock);
-		if (!uuid[8])
-			generate_random_uuid(uuid);
-		spin_unlock(&bootid_spinlock);
+		get_boot_uuid(tmp_uuid);
+		uuid = tmp_uuid;
 	}
 
 	snprintf(uuid_string, sizeof(uuid_string), "%pU", uuid);

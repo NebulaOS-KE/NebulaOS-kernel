@@ -37,6 +37,9 @@ static inline int unregister_random_vmfork_notifier(struct notifier_block *nb) {
 #endif
 
 void get_random_bytes(void *buf, size_t len);
+#ifdef CONFIG_SYSCTL
+void get_boot_uuid(u8 *uuid);
+#endif
 u8 get_random_u8(void);
 u16 get_random_u16(void);
 u32 get_random_u32(void);

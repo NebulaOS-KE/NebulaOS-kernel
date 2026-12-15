@@ -150,6 +150,27 @@ config NEBULAOS_FLIGHTREC
 	  trace. Records only when booted with nebulaos_flightrec=1
 	  (test build 7, #41).
 
+config NEBULAOS_TASKREC
+	bool "NebulaOS diagnostic retained task identity prototype"
+	depends on MACH_XBURST2 && 32BIT && CPU_LITTLE_ENDIAN
+	depends on OF_ADDRESS && OF_RESERVED_MEM && PROC_FS && SYSCTL
+	depends on !NEBULAOS_FLIGHTREC
+	select CRC32
+	default n
+	help
+	  Diagnostic-only task state in a separate retained page. A mandatory
+	  boot step consumes previous bytes even without arming; page failures
+	  stop boot. Recording needs one root arm per boot. Reset association
+	  is always unverified. This is not a freeze fix or a production option.
+
+config NEBULAOS_TASKREC_BUILD_ID
+	string "Taskrec diagnostic build SHA-256 identity"
+	depends on NEBULAOS_TASKREC
+	default ""
+	help
+	  Supply the 64-hex build identity from diagnostic build provenance.
+	  An absent, malformed or all-zero identity refuses arming.
+
 config NEBULAOS_IRQ_THREAD_PRIO
 	string "SCHED_FIFO priorities of IRQ threads, by action name"
 	depends on IRQ_FORCED_THREADING

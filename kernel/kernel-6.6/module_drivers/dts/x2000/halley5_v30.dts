@@ -93,6 +93,13 @@
 			reg = <0x0e100000 0x151000>;
 			no-map;
 		};
+
+		/* Separate from the event recorder; only TASKREC kernels write it. */
+		taskrec@e251000 {
+			compatible = "nebulaos,taskrec";
+			reg = <0x0e251000 0x1000>;
+			no-map;
+		};
 	};
 
 		  cam_avdd: cam_regulator_avdd {

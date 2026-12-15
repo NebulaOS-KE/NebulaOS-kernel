@@ -28,6 +28,7 @@
 #include <linux/file.h>
 #include <linux/fdtable.h>
 #include <linux/mm.h>
+#include <linux/nebulaos_taskrec.h>
 #include <linux/stat.h>
 #include <linux/fcntl.h>
 #include <linux/swap.h>
@@ -1861,7 +1862,7 @@ static int bprm_execve(struct linux_binprm *bprm,
 	 * where setuid-ness is evaluated.
 	 */
 	check_unsafe_exec(bprm);
-	current->in_execve = 1;
+	nebulaos_taskrec_exec_begin();
 	sched_mm_cid_before_execve(current);
 
 	file = do_open_execat(fd, filename, flags);
@@ -1895,7 +1896,7 @@ static int bprm_execve(struct linux_binprm *bprm,
 
 	sched_mm_cid_after_execve(current);
 	/* execve succeeded */
-	current->in_execve = 0;
+	nebulaos_taskrec_exec_end(false);
 	rseq_execve(current);
 	user_events_execve(current);
 	acct_update_integrals(current);
@@ -1914,7 +1915,7 @@ out:
 
 out_unmark:
 	sched_mm_cid_after_execve(current);
-	current->in_execve = 0;
+	nebulaos_taskrec_exec_end(bprm->point_of_no_return);
 
 	return retval;
 }

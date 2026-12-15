@@ -925,6 +925,9 @@ struct task_struct {
 
 	/* Bit to tell LSMs we're in execve(): */
 	unsigned			in_execve:1;
+#ifdef CONFIG_NEBULAOS_TASKREC
+	unsigned			nebulaos_taskrec_terminal:1;
+#endif
 	unsigned			in_iowait:1;
 #ifndef TIF_RESTORE_SIGMASK
 	unsigned			restore_sigmask:1;

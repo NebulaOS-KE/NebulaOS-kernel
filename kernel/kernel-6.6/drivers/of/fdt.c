@@ -13,6 +13,7 @@
 #include <linux/kernel.h>
 #include <linux/initrd.h>
 #include <linux/memblock.h>
+#include <linux/nebulaos_taskrec.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_fdt.h>
@@ -510,6 +511,7 @@ static int __init __reserved_mem_reserve_reg(unsigned long node,
 	int len;
 	const __be32 *prop;
 	int first = 1;
+	int reserve_result;
 	bool nomap;
 	unsigned char reg_name[16] = {0};
 	unsigned int ddr_size = arch_get_ddr_size();
@@ -557,8 +559,10 @@ static int __init __reserved_mem_reserve_reg(unsigned long node,
 		base = dt_mem_next_cell(dt_root_addr_cells, &prop);
 		size = dt_mem_next_cell(dt_root_size_cells, &prop);
 
-		if (size &&
-		    early_init_dt_reserve_memory(base, size, nomap) == 0)
+		reserve_result = size ?
+			early_init_dt_reserve_memory(base, size, nomap) : -EINVAL;
+		nebulaos_taskrec_reservation_result(node, base, size, reserve_result);
+		if (!reserve_result)
 			pr_debug("Reserved memory: reserved region for node '%s': base %pa, size %lu MiB\n",
 				uname, &base, (unsigned long)(size / SZ_1M));
 		else

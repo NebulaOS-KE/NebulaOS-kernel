@@ -2628,6 +2628,9 @@ __latent_entropy struct task_struct *copy_process(
 
 	p->start_time = ktime_get_ns();
 	p->start_boottime = ktime_get_boottime_ns();
+#ifdef CONFIG_NEBULAOS_TASKREC
+	p->nebulaos_taskrec_terminal = 0;
+#endif
 
 	/*
 	 * Make it visible to the rest of the system, but dont wake it up yet.

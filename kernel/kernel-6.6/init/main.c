@@ -88,6 +88,7 @@
 #include <linux/sched/task_stack.h>
 #include <linux/context_tracking.h>
 #include <linux/random.h>
+#include <linux/nebulaos_taskrec.h>
 #include <linux/moduleloader.h>
 #include <linux/list.h>
 #include <linux/integrity.h>
@@ -1512,6 +1513,7 @@ static noinline void __init kernel_init_freeable(void)
 	init_mm_internals();
 
 	rcu_init_tasks_generic();
+	nebulaos_taskrec_boot();
 	do_pre_smp_initcalls();
 	lockup_detector_init();
 
