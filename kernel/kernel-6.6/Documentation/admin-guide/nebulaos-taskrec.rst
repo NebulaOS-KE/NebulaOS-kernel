@@ -45,9 +45,11 @@ storage and locking as the random sysctl. A nonzero 64-hex build identity in
 from later diagnostic build provenance; an object-test fixture is not a
 verified firmware identity. Re-arm is refused; there is no disable/re-arm API.
 
-No Hardware Agent profile or firmware collector integration is provided yet.
-These interfaces are not permission to bypass the hardware launcher, install
-this kernel or deliberately reset the printer.
+The kernel-owned ``nebulaos_halley5_v30_taskrec.config`` fragment enables only
+this recorder and a ``-taskrec`` release suffix, without the latency tracers.
+Firmware must supply the source-composition ID, integrate its existing blackbox
+collector and use fixed Hardware Agent profiles. These interfaces are not
+permission to bypass the hardware launcher or deliberately reset the printer.
 
 Recording
 ---------
