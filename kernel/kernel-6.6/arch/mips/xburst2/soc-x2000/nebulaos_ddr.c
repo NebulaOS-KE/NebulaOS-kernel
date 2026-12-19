@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * NebulaOS: log the DDR controller, DDR PHY and clock setup at every boot
- * (read only), to compare printers and the Ingenic reference values.
+ * to compare printers and the Ingenic reference values, and switch the L2
+ * prefetcher's DDR prefetch off (1.0.7 test build 3, #41).
  *
  * History (#27 mid-print freeze): test build 3 switched the DDR controller's
  * automatic power-down (DDRC_CTRL.PDT) and DDRC_DLP off at boot; test3 still
@@ -11,6 +12,15 @@
  * tCK, ACTPD = 1) and DLP = 0xFF009306; auto self-refresh is off.
  *
  * Summary readable at /sys/module/nebulaos_ddr/parameters/state.
+ *
+ * L2-to-DDR prefetch (#41): the bootloader leaves CCU MSCR = 0, prefetch on.
+ * The #41 diagnostic kernels set MSCR.DisPFB2 (bit 1) here and ke-dev froze
+ * noticeably less in real printing, although the synthetic replay still froze
+ * with it set: a reduction, not a fix. Same write, same point in boot (both
+ * CPUs online, before user space). Boot with nebulaos_ddr.l2_prefetch=1 to
+ * leave the bootloader value for A/B comparisons. Result readable at
+ * /sys/module/nebulaos_ddr/parameters/l2_prefetch_state (off / on / FAILED
+ * plus the MSCR readback).
  */
 #include <linux/init.h>
 #include <linux/io.h>
@@ -41,6 +51,36 @@ static u32 nddr_rd(unsigned long base, unsigned int off)
 
 #define NDDR_PHY	0xb3011000	/* DDR PHY (Innophy) */
 #define NDDR_MSCR	0xb2200060	/* CCU MSCR (L2 prefetcher control) */
+#define NDDR_MSCR_DISPFB2	(1U << 1)	/* disable L2 prefetch to DDR */
+
+static bool l2_prefetch;
+module_param(l2_prefetch, bool, 0444);
+MODULE_PARM_DESC(l2_prefetch, "keep the L2-to-DDR prefetcher on (default: off, #41)");
+
+static char l2_prefetch_state[48];
+module_param_string(l2_prefetch_state, l2_prefetch_state,
+		    sizeof(l2_prefetch_state), 0444);
+
+static void nddr_l2_prefetch_setup(void)
+{
+	u32 before = nddr_rd(NDDR_MSCR, 0);
+	u32 after = before;
+
+	if (!l2_prefetch) {
+		__raw_writel(before | NDDR_MSCR_DISPFB2, (void __iomem *)NDDR_MSCR);
+		wmb();
+		after = nddr_rd(NDDR_MSCR, 0);
+	}
+	snprintf(l2_prefetch_state, sizeof(l2_prefetch_state), "%s MSCR=0x%08x",
+		 (after & NDDR_MSCR_DISPFB2) ? "off" :
+		 l2_prefetch ? "on" : "FAILED", after);
+	if (!l2_prefetch && !(after & NDDR_MSCR_DISPFB2))
+		pr_err("nebulaos-ddr: L2 prefetch disable failed: MSCR=0x%08x -> 0x%08x\n",
+		       before, after);
+	else
+		pr_info("nebulaos-ddr: L2 prefetch %s: MSCR=0x%08x -> 0x%08x\n",
+			(after & NDDR_MSCR_DISPFB2) ? "off" : "on", before, after);
+}
 
 static const unsigned short nddr_ctl[] = {
 	0x00, 0x08, 0x10, 0x18, 0x20, 0x28, 0x30, 0x38,		/* STATUS CFG CTRL LMR DLP AUTOSR_EN/CNT REFCNT */
@@ -90,6 +130,8 @@ static int __init nebulaos_ddr_init(void)
 	u32 cg0 = nddr_rd(NDDR_APB, APB_CGUC0);
 	u32 cg1 = nddr_rd(NDDR_APB, APB_CGUC1);
 	u32 cdr = nddr_rd(NDDR_CPM, CPM_DDRCDR);
+
+	nddr_l2_prefetch_setup();
 
 	snprintf(state, sizeof(state),
 		 "boot: STATUS=0x%08x DBGINFO=0x%08x CTRL=0x%08x DLP=0x%08x AUTOSR_EN=0x%08x "
