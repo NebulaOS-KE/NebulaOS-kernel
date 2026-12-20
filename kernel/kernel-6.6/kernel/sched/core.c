@@ -8,6 +8,7 @@
  */
 #include <linux/highmem.h>
 #include <linux/nebulaos_flightrec.h>
+#include <linux/nebulaos_ucw.h>
 #include <linux/hrtimer_api.h>
 #include <linux/ktime_api.h>
 #include <linux/sched/signal.h>
@@ -5238,6 +5239,8 @@ static struct rq *finish_task_switch(struct task_struct *prev)
 	struct mm_struct *mm = rq->prev_mm;
 	unsigned int prev_state;
 
+	nebulaos_ucw_switch_end();
+
 	/*
 	 * The previous task will have left us with a preempt_count of 2
 	 * because it left us after:
@@ -5347,6 +5350,7 @@ static __always_inline struct rq *
 context_switch(struct rq *rq, struct task_struct *prev,
 	       struct task_struct *next, struct rq_flags *rf)
 {
+	nebulaos_ucw_switch_begin();
 	prepare_task_switch(rq, prev, next);
 
 	/*

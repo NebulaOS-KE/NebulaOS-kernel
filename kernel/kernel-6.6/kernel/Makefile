@@ -42,6 +42,7 @@ KMSAN_SANITIZE_kcov.o := n
 CFLAGS_kcov.o := $(call cc-option, -fno-conserve-stack) -fno-stack-protector
 
 obj-$(CONFIG_NEBULAOS_FLIGHTREC) += nebulaos_flightrec.o
+obj-$(CONFIG_NEBULAOS_UCW) += nebulaos_ucw.o
 obj-y += sched/
 obj-y += locking/
 obj-y += power/

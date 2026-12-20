@@ -137,6 +137,16 @@ config GENERIC_IRQ_DEBUGFS
 
 	  If you don't know what to do here, say N.
 
+config NEBULAOS_UCW
+	bool "NebulaOS #41 experiment: uncached DRAM writes on context switch"
+	depends on MIPS && !64BIT
+	default n
+	help
+	  DEV experiment for NebulaOS issue #41: repeats the task recorder's
+	  per-context-switch uncached store and wmb() pattern, with no
+	  recording. Runtime control in /sys/module/nebulaos_ucw/parameters/mode.
+	  Not for shipping. If unsure, say N.
+
 config NEBULAOS_FLIGHTREC
 	bool "NebulaOS flight recorder (per-CPU event ring in reserved RAM)"
 	depends on OF_ADDRESS && PROC_FS
