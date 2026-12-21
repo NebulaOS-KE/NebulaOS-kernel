@@ -16,6 +16,8 @@
 #include <linux/mm.h>
 #include <linux/highmem.h>
 #include <linux/pagemap.h>
+#include <linux/moduleparam.h>
+#include <linux/sysfs.h>
 
 #include <asm/bcache.h>
 #include <asm/cacheflush.h>
@@ -203,6 +205,58 @@ static inline void setup_protection_map(void)
 
 #undef PM
 
+/*
+ * NebulaOS #41 EXPERIMENT (test kernels only, never ship): cache attribute
+ * (CCA) of NEW user mappings. -1 = default (Config.K0, write-back); 0 =
+ * cacheable write-through, the attribute stock 4.4 gives the framebuffer.
+ * Rewrites the cache bits of protection_map, so it applies to mappings made
+ * after the write (a freshly started process gets it for all of its memory);
+ * existing mappings and the kernel are unchanged. Both hardware threads share
+ * one L1, so WT and WB mappings of one page stay coherent.
+ * /sys/module/nebulaos_ucca/parameters/cca, or nebulaos_ucca.cca= at boot.
+ */
+static int nebulaos_ucca = -1;
+
+static void nebulaos_ucca_apply(void)
+{
+	unsigned long c = nebulaos_ucca < 0 ? _page_cachable_default :
+			  ((unsigned long)nebulaos_ucca << _CACHE_SHIFT);
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(protection_map); i++)
+		protection_map[i] = __pgprot((pgprot_val(protection_map[i]) &
+					      ~_CACHE_MASK) | c);
+}
+
+static int nebulaos_ucca_set(const char *val, const struct kernel_param *kp)
+{
+	int v, ret = kstrtoint(val, 0, &v);
+
+	if (ret)
+		return ret;
+	if (v != -1 && v != 0 && v != 3)
+		return -EINVAL;
+	nebulaos_ucca = v;
+	if (pgprot_val(protection_map[15]))
+		nebulaos_ucca_apply();
+	return 0;
+}
+
+static int nebulaos_ucca_get(char *buf, const struct kernel_param *kp)
+{
+	return sysfs_emit(buf, "cca=%d pm15_cca=%lu\n", nebulaos_ucca,
+			  (pgprot_val(protection_map[15]) & _CACHE_MASK) >>
+			  _CACHE_SHIFT);
+}
+
+static const struct kernel_param_ops nebulaos_ucca_ops = {
+	.set = nebulaos_ucca_set,
+	.get = nebulaos_ucca_get,
+};
+#undef MODULE_PARAM_PREFIX
+#define MODULE_PARAM_PREFIX "nebulaos_ucca."
+module_param_cb(cca, &nebulaos_ucca_ops, NULL, 0644);
+
 void cpu_cache_init(void)
 {
 	if (cpu_has_3k_cache) {
@@ -223,4 +277,6 @@ void cpu_cache_init(void)
 	}
 
 	setup_protection_map();
+	if (nebulaos_ucca >= 0)
+		nebulaos_ucca_apply();
 }
