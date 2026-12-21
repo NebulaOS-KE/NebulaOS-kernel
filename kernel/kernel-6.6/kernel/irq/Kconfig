@@ -137,6 +137,17 @@ config GENERIC_IRQ_DEBUGFS
 
 	  If you don't know what to do here, say N.
 
+config NEBULAOS_MOVE_FENCE
+	bool "NebulaOS move fence for Klipper (X2000 freeze workaround, #41)"
+	depends on MIPS && !64BIT && PROC_FS
+	default n
+	help
+	  /proc/nebulaos_move_fence: a short series of uncached stores with
+	  barriers per write(). NebulaOS builds Klipper's c_helper.so to call
+	  it right before trapq_add_move() links a new move, which prevents
+	  the X2000 hard freeze of issue #41. Without this endpoint the helper
+	  skips the call.
+
 config NEBULAOS_FLIGHTREC
 	bool "NebulaOS flight recorder (per-CPU event ring in reserved RAM)"
 	depends on OF_ADDRESS && PROC_FS
